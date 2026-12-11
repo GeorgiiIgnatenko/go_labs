@@ -1,0 +1,102 @@
+# Значения переменных сервиса берутся из окружения, если заданы, иначе
+# используются умолчания: RELAY_INTERVAL=1h docker compose up -d billing
+# доходит до сервиса без правки файла.
+
+x-database-url: &database-url "postgres://billing:billing@postgres:5432/billing?sslmode=disable"
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: billing
+      POSTGRES_PASSWORD: billing
+      POSTGRES_DB: billing
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U billing -d billing"]
+      interval: 1s
+      timeout: 3s
+      retries: 30
+    stop_grace_period: 5s
+
+  kafka:
+    image: apache/kafka:4.1.0
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      # Топик создаётся при первом обращении. Три раздела — чтобы ключ
+      # сообщения влиял на то, куда оно попадёт.
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
+      KAFKA_NUM_PARTITIONS: 3
+      KAFKA_HEAP_OPTS: "-Xms256m -Xmx512m"
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --list >/dev/null"]
+      interval: 3s
+      timeout: 15s
+      retries: 40
+      start_period: 5s
+    stop_grace_period: 10s
+
+  billing:
+    build: .
+    depends_on:
+      postgres:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+    environment:
+      HTTP_ADDR: "${HTTP_ADDR:-:8080}"
+      DATABASE_URL: *database-url
+      KAFKA_BROKERS: "kafka:9092"
+      KAFKA_TOPIC: "${KAFKA_TOPIC:-charges}"
+      RELAY_INTERVAL: "${RELAY_INTERVAL:-200ms}"
+      RELAY_BATCH: "${RELAY_BATCH:-100}"
+      IDEMPOTENCY_TTL: "${IDEMPOTENCY_TTL:-24h}"
+      SHUTDOWN_TIMEOUT: "${SHUTDOWN_TIMEOUT:-5s}"
+      LOG_LEVEL: "${LOG_LEVEL:-info}"
+    ports:
+      - "8080:8080"
+    # Срок, после которого compose убивает контейнер сигналом KILL.
+    # SHUTDOWN_TIMEOUT должен быть меньше, чтобы сервис успел закрыться сам.
+    stop_grace_period: 10s
+
+  checker:
+    build:
+      context: .
+      dockerfile: Dockerfile.tools
+    entrypoint: ["/checker"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+    environment:
+      HTTP_ADDR: ":8090"
+      DATABASE_URL: *database-url
+      KAFKA_BROKERS: "kafka:9092"
+      KAFKA_TOPIC: "${KAFKA_TOPIC:-charges}"
+      INITIAL_BALANCE: "100000"
+    ports:
+      - "8090:8090"
+    stop_grace_period: 2s
+
+  # Запускается только из make migrate.
+  migrate:
+    build:
+      context: .
+      dockerfile: Dockerfile.tools
+    entrypoint: ["/migrate"]
+    profiles: ["tools"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: *database-url
