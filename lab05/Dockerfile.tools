@@ -1,0 +1,11 @@
+# Образ готовых инструментов: контроллер возмущений и генератор нагрузки.
+FROM golang:1.27-alpine AS build
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download
+COPY . .
+RUN CGO_ENABLED=0 go build -o /out/chaos ./cmd/chaos \
+ && CGO_ENABLED=0 go build -o /out/load ./cmd/load
+
+FROM alpine:3.21
+COPY --from=build /out/chaos /out/load /

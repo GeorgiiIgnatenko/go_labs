@@ -1,0 +1,19 @@
+# Prometheus опрашивает три сервиса цепочки и генератор нагрузки.
+# Метка job — имя сервиса: она добавляется к каждому ряду при сборе.
+global:
+  scrape_interval: 5s
+  evaluation_interval: 5s
+
+scrape_configs:
+  - job_name: shop
+    static_configs:
+      - targets: ["shop:8080"]
+  - job_name: pricing
+    static_configs:
+      - targets: ["pricing:8081"]
+  - job_name: stock
+    static_configs:
+      - targets: ["stock:8082"]
+  - job_name: load
+    static_configs:
+      - targets: ["load:8089"]

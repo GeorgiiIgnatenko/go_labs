@@ -1,0 +1,13 @@
+# Дашборды читаются из /var/lib/grafana/dashboards — туда образ копирует
+# каталог grafana/dashboards. Правка в интерфейсе Grafana сохраняется
+# до пересоздания контейнера; чтобы она осталась, дашборд выгружается
+# в JSON и кладётся в grafana/dashboards/lab05.json.
+apiVersion: 1
+
+providers:
+  - name: lab05
+    type: file
+    updateIntervalSeconds: 10
+    allowUiUpdates: true
+    options:
+      path: /var/lib/grafana/dashboards

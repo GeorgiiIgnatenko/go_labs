@@ -1,0 +1,91 @@
+# Цепочка shop → pricing → stock, контроллер возмущений, генератор нагрузки,
+# Prometheus и Grafana.
+
+services:
+  stock:
+    build: .
+    entrypoint: ["/stock"]
+    environment:
+      HTTP_ADDR: ":8082"
+      CHAOS_URL: "http://chaos:9095"
+      LOG_LEVEL: "${LOG_LEVEL:-info}"
+    ports:
+      - "8082:8082"
+    stop_grace_period: 10s
+
+  pricing:
+    build: .
+    entrypoint: ["/pricing"]
+    depends_on: [stock]
+    environment:
+      HTTP_ADDR: ":8081"
+      STOCK_URL: "http://stock:8082"
+      CHAOS_URL: "http://chaos:9095"
+      LOG_LEVEL: "${LOG_LEVEL:-info}"
+    ports:
+      - "8081:8081"
+    stop_grace_period: 10s
+
+  shop:
+    build: .
+    entrypoint: ["/shop"]
+    depends_on: [pricing]
+    environment:
+      HTTP_ADDR: ":8080"
+      PRICING_URL: "http://pricing:8081"
+      CHAOS_URL: "http://chaos:9095"
+      LOG_LEVEL: "${LOG_LEVEL:-info}"
+    ports:
+      - "8080:8080"
+    stop_grace_period: 10s
+
+  chaos:
+    build:
+      context: .
+      dockerfile: Dockerfile.tools
+    entrypoint: ["/chaos"]
+    environment:
+      HTTP_ADDR: ":9095"
+    ports:
+      - "9095:9095"
+    stop_grace_period: 2s
+
+  load:
+    build:
+      context: .
+      dockerfile: Dockerfile.tools
+    entrypoint: ["/load"]
+    depends_on: [shop]
+    environment:
+      HTTP_ADDR: ":8089"
+      SHOP_URL: "http://shop:8080"
+      # Запросов в секунду к витрине; меняется на ходу: make load RPS=50.
+      RPS: "${RPS:-20}"
+    ports:
+      - "8089:8089"
+    stop_grace_period: 2s
+
+  prometheus:
+    build: ./prometheus
+    command:
+      - "--config.file=/etc/prometheus/prometheus.yml"
+      - "--storage.tsdb.retention.time=1d"
+      - "--web.enable-lifecycle"
+    ports:
+      - "9090:9090"
+    stop_grace_period: 5s
+
+  grafana:
+    build: ./grafana
+    depends_on: [prometheus]
+    environment:
+      # Вход без пароля с правами администратора: Grafana здесь учебная.
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: "Admin"
+      GF_AUTH_DISABLE_LOGIN_FORM: "true"
+      GF_NEWS_NEWS_FEED_ENABLED: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+    ports:
+      - "3000:3000"
+    stop_grace_period: 5s

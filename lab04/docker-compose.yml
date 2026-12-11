@@ -1,0 +1,115 @@
+# Значения переменных отправщика берутся из окружения, если заданы, иначе
+# используются умолчания: WORKERS=1 docker compose up -d notifier
+# доходит до сервиса без правки файла.
+
+services:
+  kafka:
+    image: apache/kafka:4.1.0
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      # Топики создаются при первом обращении. Три раздела — чтобы ключ
+      # сообщения влиял на то, куда оно попадёт.
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
+      KAFKA_NUM_PARTITIONS: 3
+      KAFKA_HEAP_OPTS: "-Xms256m -Xmx512m"
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --list >/dev/null"]
+      interval: 3s
+      timeout: 15s
+      retries: 40
+      start_period: 5s
+    stop_grace_period: 10s
+
+  redis:
+    image: redis:7.4-alpine
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 1s
+      timeout: 3s
+      retries: 30
+    stop_grace_period: 5s
+
+  gateway:
+    build:
+      context: .
+      dockerfile: Dockerfile.tools
+    entrypoint: ["/gateway"]
+    environment:
+      HTTP_ADDR: ":9090"
+    ports:
+      - "9090:9090"
+    stop_grace_period: 2s
+
+  generator:
+    build:
+      context: .
+      dockerfile: Dockerfile.tools
+    entrypoint: ["/generator"]
+    depends_on:
+      kafka:
+        condition: service_healthy
+    environment:
+      HTTP_ADDR: ":8091"
+      KAFKA_BROKERS: "kafka:9092"
+      KAFKA_TOPIC: "${KAFKA_TOPIC:-charges}"
+    ports:
+      - "8091:8091"
+    stop_grace_period: 2s
+
+  checker:
+    build:
+      context: .
+      dockerfile: Dockerfile.tools
+    entrypoint: ["/checker"]
+    depends_on:
+      kafka:
+        condition: service_healthy
+    environment:
+      HTTP_ADDR: ":8090"
+      KAFKA_BROKERS: "kafka:9092"
+      KAFKA_TOPIC: "${KAFKA_TOPIC:-charges}"
+      DLQ_TOPIC: "${DLQ_TOPIC:-charges.dlq}"
+      GATEWAY_URL: "http://gateway:9090"
+    ports:
+      - "8090:8090"
+    stop_grace_period: 2s
+
+  notifier:
+    build: .
+    depends_on:
+      kafka:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      gateway:
+        condition: service_started
+    environment:
+      HTTP_ADDR: "${HTTP_ADDR:-:8080}"
+      KAFKA_BROKERS: "kafka:9092"
+      KAFKA_TOPIC: "${KAFKA_TOPIC:-charges}"
+      KAFKA_GROUP: "${KAFKA_GROUP:-notifier}"
+      DLQ_TOPIC: "${DLQ_TOPIC:-charges.dlq}"
+      GATEWAY_URL: "http://gateway:9090"
+      GATEWAY_TIMEOUT: "${GATEWAY_TIMEOUT:-1s}"
+      RETRY_BASE: "${RETRY_BASE:-100ms}"
+      RETRY_MAX_DELAY: "${RETRY_MAX_DELAY:-5s}"
+      WORKERS: "${WORKERS:-4}"
+      REDIS_ADDR: "redis:6379"
+      DEDUP_TTL: "${DEDUP_TTL:-168h}"
+      SHUTDOWN_TIMEOUT: "${SHUTDOWN_TIMEOUT:-5s}"
+      LOG_LEVEL: "${LOG_LEVEL:-info}"
+    ports:
+      - "8080:8080"
+    # Срок, после которого compose убивает контейнер сигналом KILL.
+    # SHUTDOWN_TIMEOUT должен быть меньше, чтобы отправщик успел закрыться сам.
+    stop_grace_period: 10s

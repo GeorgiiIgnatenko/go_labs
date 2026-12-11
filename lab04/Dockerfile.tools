@@ -1,0 +1,12 @@
+# Образ готовых инструментов: шлюз, генератор событий и сверка.
+FROM golang:1.27-alpine AS build
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download
+COPY . .
+RUN CGO_ENABLED=0 go build -o /out/gateway ./cmd/gateway \
+ && CGO_ENABLED=0 go build -o /out/generator ./cmd/generator \
+ && CGO_ENABLED=0 go build -o /out/checker ./cmd/checker
+
+FROM alpine:3.21
+COPY --from=build /out/gateway /out/generator /out/checker /
